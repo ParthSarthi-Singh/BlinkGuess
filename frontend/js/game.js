@@ -3,8 +3,12 @@
  */
 (() => {
   const BEST_SCORES_KEY = "blink_guess_best_scores_v1";
+  const PLAYER_KEY = "blink_guess_player_v1";
+  const RECENT_QS_KEY = "blink_guess_recent_qs_v1";
   const THEME_KEY = "blink_guess_theme";
+  const GAME_SHARE_URL = "https://jaitank.github.io/BlinkGuess/";
   const FEEDBACK_MS = 1500;
+  const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
   const BADGE_PALETTE = [
     ["#6366F1", "#4338CA"],
     ["#EC4899", "#BE185D"],
@@ -31,6 +35,9 @@
     vignetteFlash: document.getElementById("vignetteFlash"),
     fxLayer: document.getElementById("fxLayer"),
     brandHomeBtn: document.getElementById("brandHomeBtn"),
+    profileBtn: document.getElementById("profileBtn"),
+    profileDefaultIcon: document.getElementById("profileDefaultIcon"),
+    profileTopbarAvatar: document.getElementById("profileTopbarAvatar"),
     themeToggleBtn: document.getElementById("themeToggleBtn"),
     themeSunIcon: document.getElementById("themeSunIcon"),
     themeMoonIcon: document.getElementById("themeMoonIcon"),
@@ -83,12 +90,70 @@
     playAgainBtn: document.getElementById("playAgainBtn"),
     backToTopicsBtn: document.getElementById("backToTopicsBtn"),
 
+    leaderboardSection: document.getElementById("leaderboardSection"),
+    leaderboardFilters: document.getElementById("leaderboardFilters"),
+    lbCountBadge: document.getElementById("lbCountBadge"),
+    lbSourceBadge: document.getElementById("lbSourceBadge"),
+    lbRefreshBtn: document.getElementById("lbRefreshBtn"),
+    lbScopeNote: document.getElementById("lbScopeNote"),
+    lbTableWrap: document.getElementById("lbTableWrap"),
+    lbTable: document.getElementById("lbTable"),
+    lbTableBody: document.getElementById("lbTableBody"),
+    lbEmptyState: document.getElementById("lbEmptyState"),
+    lbEmptyTitle: document.getElementById("lbEmptyTitle"),
+    lbEmptySub: document.getElementById("lbEmptySub"),
+    lbErrorState: document.getElementById("lbErrorState"),
+    lbErrorTitle: document.getElementById("lbErrorTitle"),
+    lbRetryBtn: document.getElementById("lbRetryBtn"),
+    lbYourRank: document.getElementById("lbYourRank"),
+
+    lbSubmitCard: document.getElementById("lbSubmitCard"),
+    lbSubmitForm: document.getElementById("lbSubmitForm"),
+    playerNameInput: document.getElementById("playerNameInput"),
+    playerEmailInput: document.getElementById("playerEmailInput"),
+    lbAvatarPicker: document.getElementById("lbAvatarPicker"),
+    lbFormError: document.getElementById("lbFormError"),
+    lbSubmitBtn: document.getElementById("lbSubmitBtn"),
+    lbSavedState: document.getElementById("lbSavedState"),
+    lbSavedHeadline: document.getElementById("lbSavedHeadline"),
+    lbSavedPlayerChip: document.getElementById("lbSavedPlayerChip"),
+    lbSavedDetail: document.getElementById("lbSavedDetail"),
+    viewLeaderboardBtn: document.getElementById("viewLeaderboardBtn"),
+    editPlayerBtn: document.getElementById("editPlayerBtn"),
+
+    profileDialog: document.getElementById("profileDialog"),
+    closeProfileBtn: document.getElementById("closeProfileBtn"),
+    profileLookupView: document.getElementById("profileLookupView"),
+    profileLookupForm: document.getElementById("profileLookupForm"),
+    profileLookupEmail: document.getElementById("profileLookupEmail"),
+    profileLookupBtn: document.getElementById("profileLookupBtn"),
+    profileLookupError: document.getElementById("profileLookupError"),
+    profileLoadingView: document.getElementById("profileLoadingView"),
+    profileContentView: document.getElementById("profileContentView"),
+    profileHeroAvatar: document.getElementById("profileHeroAvatar"),
+    profileHeroName: document.getElementById("profileHeroName"),
+    profileHeroTag: document.getElementById("profileHeroTag"),
+    profileHeroSub: document.getElementById("profileHeroSub"),
+    profileSwitchBtn: document.getElementById("profileSwitchBtn"),
+    profStatGames: document.getElementById("profStatGames"),
+    profStatBest: document.getElementById("profStatBest"),
+    profStatAcc: document.getElementById("profStatAcc"),
+    profStatStreak: document.getElementById("profStatStreak"),
+    profileAvatarStatus: document.getElementById("profileAvatarStatus"),
+    profileAvatarPicker: document.getElementById("profileAvatarPicker"),
+    profileBestsList: document.getElementById("profileBestsList"),
+    profileGamesCount: document.getElementById("profileGamesCount"),
+    profileGamesList: document.getElementById("profileGamesList"),
+
     toast: document.getElementById("toast"),
   };
 
   // App State
   let allTopics = [];
   let activeCategory = "All";
+  let activeLeaderboardTopic = "all";
+  let selectedSubmitAvatar = window.BlinkAPI.DEFAULT_AVATAR_ID;
+  let leaderboardReqSeq = 0;
   let rafId = null;
   let feedbackTimeoutId = null;
   let toastTimeoutId = null;
@@ -153,6 +218,109 @@
       return true;
     }
     return false;
+  }
+
+  function loadSavedPlayer() {
+    try {
+      const raw = localStorage.getItem(PLAYER_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.email === "string" && typeof parsed.name === "string") {
+        return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  }
+
+  function savePlayerProfile(profile) {
+    try {
+      localStorage.setItem(PLAYER_KEY, JSON.stringify(profile));
+    } catch {
+      // ignore storage errors
+    }
+    syncTopbarAvatar();
+  }
+
+  function syncTopbarAvatar() {
+    const saved = loadSavedPlayer();
+    if (saved && saved.avatar_id) {
+      el.profileTopbarAvatar.src = window.BlinkAPI.getAvatarUrl(saved.avatar_id);
+      el.profileTopbarAvatar.alt = `${saved.name || "Player"} avatar`;
+      el.profileTopbarAvatar.classList.remove("hidden");
+      el.profileDefaultIcon.classList.add("hidden");
+      el.profileBtn.setAttribute("aria-label", `Open profile for ${saved.name || "Player"}`);
+    } else {
+      el.profileTopbarAvatar.classList.add("hidden");
+      el.profileDefaultIcon.classList.remove("hidden");
+      el.profileBtn.setAttribute("aria-label", "Open player profile");
+    }
+  }
+
+  function renderAvatarPicker(container, activeId, onSelect) {
+    if (!container) return;
+    container.innerHTML = window.BlinkAPI.AVATAR_OPTIONS.map((av) => {
+      const isSelected = av.id === activeId;
+      return `
+        <button
+          type="button"
+          class="avatar-option${isSelected ? " selected" : ""}"
+          data-avatar-id="${escapeHtml(av.id)}"
+          aria-pressed="${String(isSelected)}"
+          title="${escapeHtml(av.label)}"
+        >
+          <img src="${escapeHtml(av.url)}" alt="${escapeHtml(av.label)} avatar" loading="lazy" />
+          <span>${escapeHtml(av.label)}</span>
+        </button>
+      `;
+    }).join("");
+
+    container.querySelectorAll(".avatar-option").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const chosen = btn.dataset.avatarId;
+        container.querySelectorAll(".avatar-option").forEach((other) => {
+          const active = other === btn;
+          other.classList.toggle("selected", active);
+          other.setAttribute("aria-pressed", String(active));
+        });
+        if (onSelect) onSelect(chosen);
+      });
+    });
+  }
+
+  function formatPlayedDate(isoStr) {
+    try {
+      const d = new Date(isoStr);
+      if (Number.isNaN(d.getTime())) return "";
+      return d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) +
+        " · " +
+        d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+    } catch {
+      return "";
+    }
+  }
+
+  function loadRecentQuestionIds(topicId) {
+    try {
+      const raw = localStorage.getItem(RECENT_QS_KEY);
+      const map = raw ? JSON.parse(raw) : {};
+      return Array.isArray(map[topicId]) ? map[topicId] : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveRecentQuestionIds(topicId, ids) {
+    try {
+      const raw = localStorage.getItem(RECENT_QS_KEY);
+      const map = raw ? JSON.parse(raw) : {};
+      // Keep the latest round's IDs so the very next play avoids repeats cleanly
+      map[topicId] = Array.from(new Set(ids)).slice(-10);
+      localStorage.setItem(RECENT_QS_KEY, JSON.stringify(map));
+    } catch {
+      // ignore storage errors
+    }
   }
 
   function setAccent(colorHex) {
@@ -315,7 +483,6 @@
       btn.innerHTML = `
         <div class="topic-card-top">
           <span class="topic-icon">${topic.icon}</span>
-          <span class="topic-count">${topic.question_count} Qs</span>
         </div>
         <div class="topic-name">${escapeHtml(topic.name)}</div>
         <div class="topic-meta-bottom">
@@ -341,10 +508,299 @@
       const data = await window.BlinkAPI.getTopics({ activeOnly: true });
       allTopics = data.topics || [];
       renderTopics();
+      renderLeaderboardFilters();
+      fetchLeaderboard(activeLeaderboardTopic);
     } catch (err) {
       el.topicsGrid.innerHTML = "";
       el.hubError.classList.remove("hidden");
       el.hubErrorMsg.textContent = err.message || "Failed to load topics from server.";
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Leaderboard (Top 100 — All Combined & Per Topic)
+  // ------------------------------------------------------------------
+
+  function renderLeaderboardFilters() {
+    const pills = [
+      `<button type="button" class="pill${activeLeaderboardTopic === "all" ? " active" : ""}" data-topic-id="all">🏆 All Combined</button>`,
+      ...allTopics.map((t) => {
+        const isActive = activeLeaderboardTopic === t.id;
+        return `<button type="button" class="pill${isActive ? " active" : ""}" data-topic-id="${escapeHtml(t.id)}">${t.icon} ${escapeHtml(t.name)}</button>`;
+      }),
+    ];
+    el.leaderboardFilters.innerHTML = pills.join("");
+  }
+
+  function renderLeaderboardSkeleton() {
+    el.lbEmptyState.classList.add("hidden");
+    el.lbErrorState.classList.add("hidden");
+    el.lbTableWrap.classList.remove("hidden");
+    el.lbYourRank.classList.add("hidden");
+    el.lbTableBody.innerHTML = Array.from({ length: 5 })
+      .map(
+        () =>
+          `<tr class="lb-skeleton-row"><td colspan="7"><div class="lb-skeleton-bar"></div></td></tr>`
+      )
+      .join("");
+  }
+
+  function formatRankDisplay(rank) {
+    if (rank === 1) return "🥇";
+    if (rank === 2) return "🥈";
+    if (rank === 3) return "🥉";
+    return `#${rank}`;
+  }
+
+  function getTopicLabelById(topicId) {
+    if (!topicId || topicId === "all") return "All Combined";
+    const found = allTopics.find((t) => t.id === topicId);
+    return found ? `${found.icon} ${found.name}` : topicId;
+  }
+
+  function renderLeaderboardData(data) {
+    const entries = data.entries || [];
+    const totalPlayers = Number(data.total_players || entries.length);
+    const isAll = data.scope === "all";
+    const savedPlayer = loadSavedPlayer();
+
+    el.lbCountBadge.textContent =
+      totalPlayers === 1 ? "1 player" : `${totalPlayers.toLocaleString()} players`;
+    el.lbSourceBadge.classList.toggle("hidden", data.source !== "local");
+
+    if (isAll) {
+      el.lbScopeNote.textContent =
+        "Top 100 highest individual game scores across all categories (no combined sums).";
+    } else {
+      const topicObj = allTopics.find((t) => t.id === data.topic_id);
+      const tName = topicObj ? topicObj.name : data.topic_id;
+      el.lbScopeNote.textContent = `Top 100 highest individual game scores in ${tName}.`;
+    }
+
+    el.lbTable.classList.toggle("hide-topics", !isAll);
+
+    if (!entries.length) {
+      el.lbTableWrap.classList.add("hidden");
+      el.lbErrorState.classList.add("hidden");
+      el.lbEmptyState.classList.remove("hidden");
+      el.lbYourRank.classList.add("hidden");
+      el.lbEmptyTitle.textContent = isAll
+        ? "No scores on the leaderboard yet"
+        : `No scores yet for ${getTopicLabelById(data.topic_id)}`;
+      el.lbEmptySub.textContent =
+        "Finish a round and save your name & email to claim #1!";
+      return;
+    }
+
+    el.lbEmptyState.classList.add("hidden");
+    el.lbErrorState.classList.add("hidden");
+    el.lbTableWrap.classList.remove("hidden");
+
+    let myEntry = null;
+    const rowsHtml = entries.map((row) => {
+      const isYou =
+        savedPlayer &&
+        savedPlayer.tag &&
+        row.tag === savedPlayer.tag &&
+        (Number(savedPlayer.id) === Number(row.player_id) ||
+          row.name.toLowerCase() === String(savedPlayer.name || "").toLowerCase());
+      if (isYou) myEntry = row;
+
+      const showTag = Boolean(row.duplicate_name || isYou);
+      const bestTopicLabel = row.top_topic_id ? getTopicLabelById(row.top_topic_id) : "—";
+      const bestTopicTitle =
+        row.top_topic_score !== undefined && row.top_topic_score !== null
+          ? `Highest category score: ${Number(row.top_topic_score).toLocaleString()} pts`
+          : "";
+      const subParts = [];
+      if (isAll && row.top_topic_id) subParts.push(`Best: ${bestTopicLabel}`);
+      if (isAll) subParts.push(`${row.topics_played} ${row.topics_played === 1 ? "topic" : "topics"}`);
+      subParts.push(`${row.accuracy}% acc`);
+      subParts.push(`${row.best_streak} streak`);
+
+      const trClasses = [
+        row.rank <= 3 ? `rank-${row.rank}` : "",
+        isYou ? "is-you" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+
+      return `
+        <tr class="${trClasses}">
+          <td class="col-rank">${formatRankDisplay(row.rank)}</td>
+          <td class="col-player">
+            <div class="lb-player-row-wrap">
+              <img class="lb-avatar" src="${escapeHtml(window.BlinkAPI.getAvatarUrl(row.avatar_id))}" alt="" loading="lazy" />
+              <div class="lb-player-text">
+                <div class="lb-player-main">
+                  <span class="lb-player-name">${escapeHtml(row.name)}</span>
+                  ${showTag ? `<span class="lb-tag-chip" title="Player ID tag">#${escapeHtml(row.tag)}</span>` : ""}
+                  ${isYou ? `<span class="lb-you-chip">You</span>` : ""}
+                </div>
+                <div class="lb-player-sub">${escapeHtml(subParts.join(" · "))}</div>
+              </div>
+            </div>
+          </td>
+          <td class="col-best-topic">
+            <span class="lb-best-topic-chip" title="${escapeHtml(bestTopicTitle)}">${escapeHtml(bestTopicLabel)}</span>
+          </td>
+          <td class="col-topics">${row.topics_played}</td>
+          <td class="col-acc">${row.accuracy}%</td>
+          <td class="col-streak">${row.best_streak}</td>
+          <td class="col-score">${Number(row.score).toLocaleString()}</td>
+        </tr>
+      `;
+    });
+
+    el.lbTableBody.innerHTML = rowsHtml.join("");
+
+    if (myEntry) {
+      el.lbYourRank.classList.remove("hidden");
+      el.lbYourRank.innerHTML = `
+        <span>Your rank: <strong>#${myEntry.rank}</strong> of ${totalPlayers.toLocaleString()} (${escapeHtml(myEntry.name)} #${escapeHtml(myEntry.tag)})</span>
+        <strong>${Number(myEntry.score).toLocaleString()} pts</strong>
+      `;
+    } else {
+      el.lbYourRank.classList.add("hidden");
+    }
+  }
+
+  async function fetchLeaderboard(topicId = activeLeaderboardTopic) {
+    const reqId = ++leaderboardReqSeq;
+    activeLeaderboardTopic = topicId || "all";
+    renderLeaderboardSkeleton();
+
+    try {
+      const data = await window.BlinkAPI.getLeaderboard({
+        topicId: activeLeaderboardTopic,
+        limit: 100,
+      });
+      if (reqId !== leaderboardReqSeq) return;
+      renderLeaderboardData(data);
+    } catch (err) {
+      if (reqId !== leaderboardReqSeq) return;
+      el.lbTableWrap.classList.add("hidden");
+      el.lbEmptyState.classList.add("hidden");
+      el.lbYourRank.classList.add("hidden");
+      el.lbErrorState.classList.remove("hidden");
+      el.lbErrorTitle.textContent = err.message || "Could not load leaderboard.";
+    }
+  }
+
+  function clearLeaderboardFormErrors() {
+    el.lbFormError.classList.add("hidden");
+    el.lbFormError.textContent = "";
+    el.playerNameInput.removeAttribute("aria-invalid");
+    el.playerEmailInput.removeAttribute("aria-invalid");
+  }
+
+  function resetSaveScoreCard() {
+    clearLeaderboardFormErrors();
+    const saved = loadSavedPlayer();
+    if (saved) {
+      el.playerNameInput.value = saved.name || "";
+      el.playerEmailInput.value = saved.email || "";
+      selectedSubmitAvatar = saved.avatar_id || window.BlinkAPI.DEFAULT_AVATAR_ID;
+    } else {
+      el.playerNameInput.value = "";
+      el.playerEmailInput.value = "";
+      selectedSubmitAvatar = window.BlinkAPI.DEFAULT_AVATAR_ID;
+    }
+    renderAvatarPicker(el.lbAvatarPicker, selectedSubmitAvatar, (id) => {
+      window.BlinkAudio.playTap();
+      selectedSubmitAvatar = id;
+    });
+    el.lbSubmitBtn.disabled = false;
+    el.lbSubmitBtn.textContent = "Save Score to Leaderboard";
+    el.lbSubmitForm.classList.remove("hidden");
+    el.lbSavedState.classList.add("hidden");
+  }
+
+  async function handleSaveScoreSubmit(e) {
+    e.preventDefault();
+    if (!session) return;
+    clearLeaderboardFormErrors();
+
+    const name = el.playerNameInput.value.replace(/\s+/g, " ").trim();
+    const email = el.playerEmailInput.value.trim().toLowerCase();
+
+    if (name.length < 2 || name.length > 30) {
+      el.playerNameInput.setAttribute("aria-invalid", "true");
+      el.lbFormError.textContent = "Please enter a display name (2–30 characters).";
+      el.lbFormError.classList.remove("hidden");
+      el.playerNameInput.focus();
+      return;
+    }
+
+    if (!EMAIL_RE.test(email)) {
+      el.playerEmailInput.setAttribute("aria-invalid", "true");
+      el.lbFormError.textContent = "Please enter a valid email address.";
+      el.lbFormError.classList.remove("hidden");
+      el.playerEmailInput.focus();
+      return;
+    }
+
+    el.lbSubmitBtn.disabled = true;
+    el.lbSubmitBtn.textContent = "Saving...";
+
+    try {
+      const res = await window.BlinkAPI.submitLeaderboardScore({
+        name,
+        email,
+        topic_id: session.topic.id,
+        score: session.score,
+        correct_count: session.correctCount,
+        total_questions: session.questions.length,
+        best_streak: session.bestStreak,
+        avatar_id: selectedSubmitAvatar,
+      });
+
+      savePlayerProfile({
+        id: res.player.id,
+        name: res.player.name,
+        tag: res.player.tag,
+        avatar_id: res.player.avatar_id || selectedSubmitAvatar,
+        email,
+      });
+
+      session.savedLeaderboardResult = res;
+
+      let headline = "Score Saved!";
+      if (res.is_first_entry) {
+        headline = "You’re on the Leaderboard!";
+      } else if (res.improved) {
+        headline = `New Personal Best! (+${(res.best_score - res.previous_best).toLocaleString()})`;
+      } else {
+        headline = `Saved — Best stays ${Number(res.best_score).toLocaleString()} pts`;
+      }
+
+      const rankParts = [];
+      if (res.rank_topic) {
+        rankParts.push(
+          `<strong>#${res.rank_topic}</strong> of ${Number(res.total_topic_players).toLocaleString()} in ${escapeHtml(session.topic.name)}`
+        );
+      }
+      if (res.rank_all) {
+        rankParts.push(
+          `<strong>#${res.rank_all}</strong> of ${Number(res.total_all_players).toLocaleString()} Overall`
+        );
+      }
+      const modeNote =
+        res.source === "local" ? " (stored locally in this browser)" : "";
+
+      el.lbSavedHeadline.textContent = headline;
+      el.lbSavedPlayerChip.textContent = `${res.player.name} #${res.player.tag}`;
+      el.lbSavedDetail.innerHTML = rankParts.join(" · ") + modeNote;
+
+      el.lbSubmitForm.classList.add("hidden");
+      el.lbSavedState.classList.remove("hidden");
+      window.BlinkAudio.playCorrect(res.improved ? 3 : 1);
+      showToast(res.improved ? "Leaderboard updated!" : "Score linked to your profile!");
+    } catch (err) {
+      el.lbFormError.textContent = err.message || "Could not save score. Please try again.";
+      el.lbFormError.classList.remove("hidden");
+      el.lbSubmitBtn.disabled = false;
+      el.lbSubmitBtn.textContent = "Save Score to Leaderboard";
     }
   }
 
@@ -355,11 +811,17 @@
   async function startTopicSession(topicId) {
     cancelTimers();
     try {
-      const data = await window.BlinkAPI.getSession(topicId);
+      const excludeIds = loadRecentQuestionIds(topicId);
+      const data = await window.BlinkAPI.getSession(topicId, { excludeIds });
       if (!data.questions || !data.questions.length) {
         showToast("No active questions in this topic.");
         return;
       }
+
+      saveRecentQuestionIds(
+        topicId,
+        data.questions.map((q) => q.id)
+      );
 
       session = {
         topic: data.topic,
@@ -670,6 +1132,7 @@
     el.resultEndReason.textContent = session.endReason;
 
     session.summary = { accuracy, persona };
+    resetSaveScoreCard();
     switchScreen(el.resultScreen, "result");
 
     if (isNewBest || accuracy >= 80) {
@@ -688,6 +1151,7 @@
       `Score: ${session.score} pts | Accuracy: ${accuracy}% | Streak: ${session.bestStreak}`,
       `Rank: ${persona}`,
       `Beat my score!`,
+      GAME_SHARE_URL,
     ].join("\n");
   }
 
@@ -714,12 +1178,157 @@
     }
   }
 
-  function goHome() {
+  function goHome({ focusLeaderboardTopic = null } = {}) {
     cancelTimers();
     session = null;
     setAccent("#6366F1");
     renderTopics();
+    if (focusLeaderboardTopic) {
+      activeLeaderboardTopic = focusLeaderboardTopic;
+    }
+    renderLeaderboardFilters();
+    fetchLeaderboard(activeLeaderboardTopic);
     switchScreen(el.hubScreen, "hub");
+    if (focusLeaderboardTopic) {
+      requestAnimationFrame(() => {
+        el.leaderboardSection.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Player Profile Modal (Avatars + All Games History)
+  // ------------------------------------------------------------------
+
+  function showProfileView(mode) {
+    el.profileLookupView.classList.toggle("hidden", mode !== "lookup");
+    el.profileLoadingView.classList.toggle("hidden", mode !== "loading");
+    el.profileContentView.classList.toggle("hidden", mode !== "content");
+  }
+
+  function renderProfileContent(data, email) {
+    const p = data.player;
+    const s = data.summary || {};
+    const avatarId = p.avatar_id || window.BlinkAPI.DEFAULT_AVATAR_ID;
+
+    savePlayerProfile({
+      id: p.id,
+      name: p.name,
+      tag: p.tag,
+      avatar_id: avatarId,
+      email,
+    });
+
+    el.profileHeroAvatar.src = window.BlinkAPI.getAvatarUrl(avatarId);
+    el.profileHeroName.textContent = p.name;
+    el.profileHeroTag.textContent = `#${p.tag}`;
+    const bestLabel = s.best_topic_id ? ` · Best in ${getTopicLabelById(s.best_topic_id)}` : "";
+    el.profileHeroSub.textContent = `${Number(s.total_games || 0)} games played${bestLabel}`;
+
+    el.profStatGames.textContent = Number(s.total_games || 0).toLocaleString();
+    el.profStatBest.textContent = Number(s.best_score || 0).toLocaleString();
+    el.profStatAcc.textContent = `${Number(s.avg_accuracy || 0)}%`;
+    el.profStatStreak.textContent = Number(s.best_streak || 0).toLocaleString();
+
+    el.profileAvatarStatus.textContent = "Tap to change";
+    renderAvatarPicker(el.profileAvatarPicker, avatarId, async (newAvatarId) => {
+      window.BlinkAudio.playTap();
+      el.profileAvatarStatus.textContent = "Saving...";
+      try {
+        const res = await window.BlinkAPI.updatePlayerAvatar(email, newAvatarId);
+        const updatedId = res.player.avatar_id || newAvatarId;
+        el.profileHeroAvatar.src = window.BlinkAPI.getAvatarUrl(updatedId);
+        savePlayerProfile({
+          id: p.id,
+          name: p.name,
+          tag: p.tag,
+          avatar_id: updatedId,
+          email,
+        });
+        el.profileAvatarStatus.textContent = "Saved!";
+        showToast("Avatar updated!");
+        fetchLeaderboard(activeLeaderboardTopic);
+      } catch (err) {
+        el.profileAvatarStatus.textContent = "Could not save";
+        showToast(err.message || "Could not update avatar.");
+      }
+    });
+
+    const bests = data.topic_bests || [];
+    if (!bests.length) {
+      el.profileBestsList.innerHTML = `<p class="profile-empty">No category scores saved yet.</p>`;
+    } else {
+      el.profileBestsList.innerHTML = bests
+        .map(
+          (b) => `
+          <span class="profile-best-chip">
+            <span>${escapeHtml(getTopicLabelById(b.topic_id))}</span>
+            <strong>${Number(b.best_score).toLocaleString()}</strong>
+          </span>
+        `
+        )
+        .join("");
+    }
+
+    const games = data.games || [];
+    el.profileGamesCount.textContent =
+      games.length === 1 ? "1 game" : `${games.length} games`;
+    if (!games.length) {
+      el.profileGamesList.innerHTML = `<p class="profile-empty">Play a round and save your score to start your game history!</p>`;
+    } else {
+      el.profileGamesList.innerHTML = games
+        .map(
+          (g) => `
+          <div class="profile-game-row">
+            <div class="profile-game-left">
+              <span class="profile-game-topic">${escapeHtml(getTopicLabelById(g.topic_id))}</span>
+              <span class="profile-game-meta">${g.correct_count}/${g.total_questions} · ${g.accuracy}% acc · ${g.best_streak} streak · ${escapeHtml(formatPlayedDate(g.played_at))}</span>
+            </div>
+            <span class="profile-game-score">${Number(g.score).toLocaleString()} pts</span>
+          </div>
+        `
+        )
+        .join("");
+    }
+
+    showProfileView("content");
+  }
+
+  async function loadProfileByEmail(email) {
+    showProfileView("loading");
+    el.profileLookupError.classList.add("hidden");
+    try {
+      const data = await window.BlinkAPI.getPlayerProfile(email);
+      if (!data.found) {
+        showProfileView("lookup");
+        el.profileLookupEmail.value = email;
+        el.profileLookupError.textContent =
+          "No profile found for this email yet. Finish a game and save your score to create one!";
+        el.profileLookupError.classList.remove("hidden");
+        return;
+      }
+      renderProfileContent(data, email);
+    } catch (err) {
+      showProfileView("lookup");
+      el.profileLookupEmail.value = email;
+      el.profileLookupError.textContent = err.message || "Could not load profile.";
+      el.profileLookupError.classList.remove("hidden");
+    }
+  }
+
+  function openProfileDialog() {
+    window.BlinkAudio.playTap();
+    el.profileLookupError.classList.add("hidden");
+    if (!el.profileDialog.open) {
+      el.profileDialog.showModal();
+    }
+    const saved = loadSavedPlayer();
+    if (saved && saved.email) {
+      loadProfileByEmail(saved.email);
+    } else {
+      el.profileLookupEmail.value = "";
+      showProfileView("lookup");
+    }
   }
 
   // ------------------------------------------------------------------
@@ -729,6 +1338,37 @@
   el.brandHomeBtn.addEventListener("click", () => {
     window.BlinkAudio.playTap();
     goHome();
+  });
+
+  el.profileBtn.addEventListener("click", openProfileDialog);
+
+  el.closeProfileBtn.addEventListener("click", () => {
+    el.profileDialog.close();
+  });
+
+  el.profileDialog.addEventListener("click", (e) => {
+    if (e.target === el.profileDialog) {
+      el.profileDialog.close();
+    }
+  });
+
+  el.profileSwitchBtn.addEventListener("click", () => {
+    window.BlinkAudio.playTap();
+    el.profileLookupEmail.value = "";
+    el.profileLookupError.classList.add("hidden");
+    showProfileView("lookup");
+    el.profileLookupEmail.focus();
+  });
+
+  el.profileLookupForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const email = el.profileLookupEmail.value.trim().toLowerCase();
+    if (!EMAIL_RE.test(email)) {
+      el.profileLookupError.textContent = "Please enter a valid email address.";
+      el.profileLookupError.classList.remove("hidden");
+      return;
+    }
+    loadProfileByEmail(email);
   });
 
   el.themeToggleBtn.addEventListener("click", () => {
@@ -785,6 +1425,47 @@
     goHome();
   });
 
+  el.leaderboardFilters.addEventListener("click", (e) => {
+    const pill = e.target.closest(".pill");
+    if (!pill) return;
+    window.BlinkAudio.unlock();
+    window.BlinkAudio.playTap();
+    const tid = pill.dataset.topicId || "all";
+    activeLeaderboardTopic = tid;
+    el.leaderboardFilters
+      .querySelectorAll(".pill")
+      .forEach((p) => p.classList.toggle("active", p === pill));
+    fetchLeaderboard(tid);
+  });
+
+  el.lbRefreshBtn.addEventListener("click", () => {
+    window.BlinkAudio.playTap();
+    fetchLeaderboard(activeLeaderboardTopic);
+  });
+
+  el.lbRetryBtn.addEventListener("click", () => {
+    window.BlinkAudio.playTap();
+    fetchLeaderboard(activeLeaderboardTopic);
+  });
+
+  el.lbSubmitForm.addEventListener("submit", handleSaveScoreSubmit);
+
+  el.viewLeaderboardBtn.addEventListener("click", () => {
+    window.BlinkAudio.playTap();
+    const tid = (session && session.topic && session.topic.id) || "all";
+    goHome({ focusLeaderboardTopic: tid });
+  });
+
+  el.editPlayerBtn.addEventListener("click", () => {
+    window.BlinkAudio.playTap();
+    clearLeaderboardFormErrors();
+    el.lbSubmitBtn.disabled = false;
+    el.lbSubmitBtn.textContent = "Save Score to Leaderboard";
+    el.lbSavedState.classList.add("hidden");
+    el.lbSubmitForm.classList.remove("hidden");
+    el.playerNameInput.focus();
+  });
+
   document.addEventListener("keydown", (e) => {
     if (!session) return;
     if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
@@ -803,5 +1484,6 @@
   // Boot
   applyTheme(getCurrentTheme(), false);
   updateMuteUI();
+  syncTopbarAvatar();
   fetchTopics();
 })();

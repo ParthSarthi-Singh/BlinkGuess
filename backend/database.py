@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import sqlite3
 import uuid
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -20,6 +22,18 @@ VALID_SOURCES = ("seed", "admin", "ai")
 TOPIC_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,40}$")
 QUESTION_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{1,60}$")
 HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+TAG_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+MAX_LEADERBOARD_LIMIT = 100
+MAX_SCORE_ALLOWED = 10000
+VALID_AVATAR_IDS = (
+    "hero_ace", "hero_nova", "hero_kai", "hero_arya",
+    "bot_spark", "bot_turbo",
+    "pixel_ninja", "pixel_wizard", "pixel_gamer",
+    "anime_zen", "anime_pro",
+    "emoji_champ",
+)
+DEFAULT_AVATAR_ID = "hero_ace"
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS topics (
@@ -53,6 +67,52 @@ CREATE TABLE IF NOT EXISTS questions (
 
 CREATE INDEX IF NOT EXISTS idx_questions_topic_active
     ON questions(topic_id, is_active, difficulty);
+
+CREATE TABLE IF NOT EXISTS players (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    name TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    avatar_id TEXT NOT NULL DEFAULT 'hero_ace',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS game_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    player_id INTEGER NOT NULL,
+    topic_id TEXT NOT NULL,
+    score INTEGER NOT NULL CHECK(score >= 0),
+    correct_count INTEGER NOT NULL DEFAULT 0,
+    total_questions INTEGER NOT NULL DEFAULT 10,
+    accuracy INTEGER NOT NULL DEFAULT 0,
+    best_streak INTEGER NOT NULL DEFAULT 0,
+    played_at TEXT NOT NULL,
+    FOREIGN KEY (player_id) REFERENCES players(id) ON DELETE CASCADE,
+    FOREIGN KEY (topic_id) REFERENCES topics(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_game_history_player_played
+    ON game_history(player_id, played_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS leaderboard_entries (
+    player_id INTEGER NOT NULL,
+    topic_id TEXT NOT NULL,
+    best_score INTEGER NOT NULL CHECK(best_score >= 0),
+    correct_count INTEGER NOT NULL DEFAULT 0,
+    total_questions INTEGER NOT NULL DEFAULT 10,
+    accuracy INTEGER NOT NULL DEFAULT 0,
+    best_streak INTEGER NOT NULL DEFAULT 0,
+    games_played INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (player_id, topic_id),
+    FOREIGN KEY (player_id) REFERENCES players(id) ON DELETE CASCADE,
+    FOREIGN KEY (topic_id) REFERENCES topics(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_leaderboard_topic_score
+    ON leaderboard_entries(topic_id, best_score DESC, accuracy DESC, updated_at ASC);
 """
 
 
@@ -322,6 +382,12 @@ def _insert_seed_records(conn: sqlite3.Connection, seed: dict[str, Any]) -> tupl
 def init_db() -> None:
     with get_connection() as conn:
         conn.executescript(SCHEMA_SQL)
+        # Ensure avatar_id exists on older local SQLite DBs
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(players)").fetchall()}
+        if "avatar_id" not in cols:
+            conn.execute(
+                f"ALTER TABLE players ADD COLUMN avatar_id TEXT NOT NULL DEFAULT '{DEFAULT_AVATAR_ID}'"
+            )
         row = conn.execute("SELECT COUNT(*) AS cnt FROM topics").fetchone()
         if row and row["cnt"] == 0:
             seed = load_seed_data()
@@ -360,4 +426,520 @@ def serialize_question(row: sqlite3.Row) -> dict[str, Any]:
         "source": row["source"],
         "is_active": int(row["is_active"]),
         "updated_at": row["updated_at"],
+    }
+
+
+def _generate_unique_tag(conn: sqlite3.Connection, name: str) -> str:
+    """Generate a short 4-char tag that won't collide with existing same-named players."""
+    existing = {
+        r["tag"]
+        for r in conn.execute(
+            "SELECT tag FROM players WHERE LOWER(name) = LOWER(?)", (name,)
+        ).fetchall()
+    }
+    for _ in range(32):
+        candidate = "".join(secrets.choice(TAG_ALPHABET) for _ in range(4))
+        if candidate not in existing:
+            return candidate
+    return "".join(secrets.choice(TAG_ALPHABET) for _ in range(6))
+
+
+def validate_leaderboard_payload(
+    payload: Any,
+    *,
+    valid_topic_ids: set[str] | None = None,
+) -> tuple[dict[str, Any] | None, list[str]]:
+    errors: list[str] = []
+    if not isinstance(payload, dict):
+        return None, ["Submission payload must be a JSON object."]
+
+    raw_name = str(payload.get("name", "") or "")
+    name = " ".join(raw_name.split()).strip()
+    if len(name) < 2 or len(name) > 30:
+        errors.append("Display name must be between 2 and 30 characters.")
+    elif any(ord(ch) < 32 for ch in name):
+        errors.append("Display name contains invalid characters.")
+
+    email = str(payload.get("email", "") or "").strip().lower()
+    if not email:
+        errors.append("Email is required to save and link your scores.")
+    elif len(email) > 120 or not EMAIL_RE.match(email):
+        errors.append("Please enter a valid email address.")
+
+    topic_id = str(payload.get("topic_id", "") or "").strip().lower()
+    if not topic_id:
+        errors.append("Topic ID is required.")
+    elif valid_topic_ids is not None and topic_id not in valid_topic_ids:
+        errors.append(f"Unknown topic '{topic_id}'.")
+
+    try:
+        score = int(payload.get("score"))
+    except (TypeError, ValueError):
+        score = -1
+    if score < 0 or score > MAX_SCORE_ALLOWED:
+        errors.append(f"Score must be an integer between 0 and {MAX_SCORE_ALLOWED}.")
+
+    try:
+        total_questions = int(payload.get("total_questions", 10))
+    except (TypeError, ValueError):
+        total_questions = -1
+    if total_questions < 1 or total_questions > 20:
+        errors.append("total_questions must be between 1 and 20.")
+
+    try:
+        correct_count = int(payload.get("correct_count", 0))
+    except (TypeError, ValueError):
+        correct_count = -1
+    if correct_count < 0 or (total_questions > 0 and correct_count > total_questions):
+        errors.append("correct_count must be between 0 and total_questions.")
+
+    try:
+        best_streak = int(payload.get("best_streak", 0))
+    except (TypeError, ValueError):
+        best_streak = -1
+    if best_streak < 0 or (total_questions > 0 and best_streak > total_questions):
+        errors.append("best_streak must be between 0 and total_questions.")
+
+    raw_avatar = payload.get("avatar_id")
+    avatar_id: str | None = None
+    if raw_avatar is not None and str(raw_avatar).strip() != "":
+        candidate = str(raw_avatar).strip().lower()
+        if candidate not in VALID_AVATAR_IDS:
+            errors.append("Invalid avatar selection.")
+        else:
+            avatar_id = candidate
+
+    if errors:
+        return None, errors
+
+    accuracy = int(round(100.0 * correct_count / total_questions)) if total_questions > 0 else 0
+    return {
+        "name": name,
+        "email": email,
+        "topic_id": topic_id,
+        "score": score,
+        "correct_count": correct_count,
+        "total_questions": total_questions,
+        "accuracy": accuracy,
+        "best_streak": best_streak,
+        "avatar_id": avatar_id,
+    }, []
+
+
+def _compute_topic_rank(conn: sqlite3.Connection, topic_id: str, player_id: int) -> tuple[int | None, int]:
+    rows = conn.execute(
+        """
+        SELECT player_id
+        FROM leaderboard_entries
+        WHERE topic_id = ?
+        ORDER BY best_score DESC, accuracy DESC, updated_at ASC, player_id ASC
+        """,
+        (topic_id,),
+    ).fetchall()
+    total = len(rows)
+    for idx, row in enumerate(rows, start=1):
+        if int(row["player_id"]) == player_id:
+            return idx, total
+    return None, total
+
+
+def _compute_all_rank(conn: sqlite3.Connection, player_id: int) -> tuple[int | None, int]:
+    rows = conn.execute(
+        """
+        WITH best_single AS (
+            SELECT
+                le.player_id,
+                le.best_score,
+                le.accuracy,
+                le.updated_at,
+                ROW_NUMBER() OVER (
+                    PARTITION BY le.player_id
+                    ORDER BY le.best_score DESC, le.accuracy DESC, le.updated_at ASC
+                ) AS rn
+            FROM leaderboard_entries le
+        )
+        SELECT player_id
+        FROM best_single
+        WHERE rn = 1
+        ORDER BY best_score DESC, accuracy DESC, updated_at ASC, player_id ASC
+        """
+    ).fetchall()
+    total = len(rows)
+    for idx, row in enumerate(rows, start=1):
+        if int(row["player_id"]) == player_id:
+            return idx, total
+    return None, total
+
+
+def upsert_leaderboard_score(conn: sqlite3.Connection, cleaned: dict[str, Any]) -> dict[str, Any]:
+    now = utc_now_iso()
+    email = cleaned["email"]
+    name = cleaned["name"]
+    topic_id = cleaned["topic_id"]
+    score = cleaned["score"]
+    correct_count = cleaned["correct_count"]
+    total_questions = cleaned["total_questions"]
+    accuracy = cleaned["accuracy"]
+    best_streak = cleaned["best_streak"]
+    requested_avatar = cleaned.get("avatar_id")
+
+    player_row = conn.execute(
+        "SELECT id, email, name, tag, avatar_id FROM players WHERE LOWER(email) = LOWER(?)",
+        (email,),
+    ).fetchone()
+
+    if player_row is None:
+        tag = _generate_unique_tag(conn, name)
+        avatar_id = requested_avatar or DEFAULT_AVATAR_ID
+        cursor = conn.execute(
+            """
+            INSERT INTO players (email, name, tag, avatar_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (email, name, tag, avatar_id, now, now),
+        )
+        player_id = int(cursor.lastrowid)
+        player_tag = tag
+    else:
+        player_id = int(player_row["id"])
+        player_tag = str(player_row["tag"])
+        avatar_id = requested_avatar or str(player_row["avatar_id"] or DEFAULT_AVATAR_ID)
+        if player_row["name"] != name:
+            collision = conn.execute(
+                "SELECT 1 FROM players WHERE LOWER(name) = LOWER(?) AND tag = ? AND id != ?",
+                (name, player_tag, player_id),
+            ).fetchone()
+            if collision:
+                player_tag = _generate_unique_tag(conn, name)
+        conn.execute(
+            "UPDATE players SET name = ?, tag = ?, avatar_id = ?, updated_at = ? WHERE id = ?",
+            (name, player_tag, avatar_id, now, player_id),
+        )
+
+    # Record every single game in game_history
+    conn.execute(
+        """
+        INSERT INTO game_history (
+            player_id, topic_id, score, correct_count, total_questions,
+            accuracy, best_streak, played_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (player_id, topic_id, score, correct_count, total_questions, accuracy, best_streak, now),
+    )
+
+    existing = conn.execute(
+        """
+        SELECT best_score, correct_count, total_questions, accuracy, best_streak, games_played
+        FROM leaderboard_entries
+        WHERE player_id = ? AND topic_id = ?
+        """,
+        (player_id, topic_id),
+    ).fetchone()
+
+    is_first_entry = existing is None
+    previous_best = int(existing["best_score"]) if existing else None
+    improved = False
+
+    if existing is None:
+        improved = True
+        best_score = score
+        conn.execute(
+            """
+            INSERT INTO leaderboard_entries (
+                player_id, topic_id, best_score, correct_count, total_questions,
+                accuracy, best_streak, games_played, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+            """,
+            (
+                player_id,
+                topic_id,
+                score,
+                correct_count,
+                total_questions,
+                accuracy,
+                best_streak,
+                now,
+                now,
+            ),
+        )
+    else:
+        prev_score = int(existing["best_score"])
+        prev_acc = int(existing["accuracy"])
+        new_games = int(existing["games_played"]) + 1
+        if score > prev_score or (score == prev_score and accuracy > prev_acc):
+            improved = score > prev_score
+            best_score = score
+            conn.execute(
+                """
+                UPDATE leaderboard_entries
+                SET best_score = ?, correct_count = ?, total_questions = ?,
+                    accuracy = ?, best_streak = ?, games_played = ?, updated_at = ?
+                WHERE player_id = ? AND topic_id = ?
+                """,
+                (
+                    score,
+                    correct_count,
+                    total_questions,
+                    accuracy,
+                    best_streak,
+                    new_games,
+                    now,
+                    player_id,
+                    topic_id,
+                ),
+            )
+        else:
+            best_score = prev_score
+            conn.execute(
+                """
+                UPDATE leaderboard_entries
+                SET games_played = ?, updated_at = ?
+                WHERE player_id = ? AND topic_id = ?
+                """,
+                (new_games, now, player_id, topic_id),
+            )
+
+    rank_topic, total_topic_players = _compute_topic_rank(conn, topic_id, player_id)
+    rank_all, total_all_players = _compute_all_rank(conn, player_id)
+
+    return {
+        "ok": True,
+        "player": {
+            "id": player_id,
+            "name": name,
+            "tag": player_tag,
+            "avatar_id": avatar_id,
+        },
+        "topic_id": topic_id,
+        "score_submitted": score,
+        "best_score": best_score,
+        "previous_best": previous_best,
+        "improved": improved,
+        "is_first_entry": is_first_entry,
+        "rank_topic": rank_topic,
+        "rank_all": rank_all,
+        "total_topic_players": total_topic_players,
+        "total_all_players": total_all_players,
+    }
+
+
+def fetch_leaderboard(
+    conn: sqlite3.Connection,
+    *,
+    topic_id: str | None = None,
+    limit: int = MAX_LEADERBOARD_LIMIT,
+) -> dict[str, Any]:
+    capped_limit = max(1, min(MAX_LEADERBOARD_LIMIT, int(limit)))
+    normalized_topic = (topic_id or "").strip().lower()
+
+    if not normalized_topic or normalized_topic == "all":
+        total_players = int(
+            conn.execute("SELECT COUNT(DISTINCT player_id) FROM leaderboard_entries").fetchone()[0]
+        )
+        rows = conn.execute(
+            """
+            WITH best_single AS (
+                SELECT
+                    le.player_id,
+                    le.topic_id AS top_topic_id,
+                    le.best_score AS score,
+                    le.accuracy,
+                    le.correct_count,
+                    le.total_questions,
+                    le.best_streak,
+                    le.updated_at,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY le.player_id
+                        ORDER BY le.best_score DESC, le.accuracy DESC, le.updated_at ASC
+                    ) AS rn
+                FROM leaderboard_entries le
+            ),
+            player_meta AS (
+                SELECT
+                    player_id,
+                    COUNT(DISTINCT topic_id) AS topics_played,
+                    SUM(games_played) AS games_played
+                FROM leaderboard_entries
+                GROUP BY player_id
+            )
+            SELECT
+                p.id AS player_id,
+                p.name AS name,
+                p.tag AS tag,
+                p.avatar_id AS avatar_id,
+                bs.score AS score,
+                bs.correct_count AS correct_count,
+                bs.total_questions AS total_questions,
+                bs.accuracy AS accuracy,
+                bs.best_streak AS best_streak,
+                pm.topics_played AS topics_played,
+                pm.games_played AS games_played,
+                bs.top_topic_id AS top_topic_id,
+                bs.score AS top_topic_score,
+                bs.updated_at AS updated_at
+            FROM best_single bs
+            JOIN player_meta pm ON pm.player_id = bs.player_id
+            JOIN players p ON p.id = bs.player_id
+            WHERE bs.rn = 1
+            ORDER BY bs.score DESC, bs.accuracy DESC, bs.updated_at ASC, p.id ASC
+            LIMIT ?
+            """,
+            (capped_limit,),
+        ).fetchall()
+        scope = "all"
+        resp_topic = None
+    else:
+        total_players = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM leaderboard_entries WHERE topic_id = ?",
+                (normalized_topic,),
+            ).fetchone()[0]
+        )
+        rows = conn.execute(
+            """
+            SELECT
+                p.id AS player_id,
+                p.name AS name,
+                p.tag AS tag,
+                p.avatar_id AS avatar_id,
+                le.best_score AS score,
+                le.correct_count AS correct_count,
+                le.total_questions AS total_questions,
+                le.accuracy AS accuracy,
+                le.best_streak AS best_streak,
+                1 AS topics_played,
+                le.games_played AS games_played,
+                le.topic_id AS top_topic_id,
+                le.best_score AS top_topic_score,
+                le.updated_at AS updated_at
+            FROM leaderboard_entries le
+            JOIN players p ON p.id = le.player_id
+            WHERE le.topic_id = ?
+            ORDER BY le.best_score DESC, le.accuracy DESC, le.updated_at ASC, p.id ASC
+            LIMIT ?
+            """,
+            (normalized_topic, capped_limit),
+        ).fetchall()
+        scope = "topic"
+        resp_topic = normalized_topic
+
+    name_counts = Counter(str(r["name"]).casefold() for r in rows)
+    entries: list[dict[str, Any]] = []
+    for idx, row in enumerate(rows, start=1):
+        display_name = str(row["name"])
+        entries.append(
+            {
+                "rank": idx,
+                "player_id": int(row["player_id"]),
+                "name": display_name,
+                "tag": str(row["tag"]),
+                "avatar_id": str(row["avatar_id"] or DEFAULT_AVATAR_ID),
+                "duplicate_name": name_counts[display_name.casefold()] > 1,
+                "score": int(row["score"]),
+                "accuracy": int(row["accuracy"]),
+                "correct_count": int(row["correct_count"]),
+                "total_questions": int(row["total_questions"]),
+                "best_streak": int(row["best_streak"]),
+                "topics_played": int(row["topics_played"]),
+                "games_played": int(row["games_played"]),
+                "top_topic_id": str(row["top_topic_id"]),
+                "top_topic_score": int(row["top_topic_score"]),
+                "updated_at": str(row["updated_at"]),
+            }
+        )
+
+    return {
+        "scope": scope,
+        "topic_id": resp_topic,
+        "limit": capped_limit,
+        "total_players": total_players,
+        "entries": entries,
+    }
+
+
+def fetch_player_profile(conn: sqlite3.Connection, email: str) -> dict[str, Any]:
+    norm_email = email.strip().lower()
+    player = conn.execute(
+        "SELECT id, name, tag, avatar_id, created_at FROM players WHERE LOWER(email) = ?",
+        (norm_email,),
+    ).fetchone()
+    if not player:
+        return {"found": False}
+
+    pid = int(player["id"])
+    bests_rows = conn.execute(
+        """
+        SELECT topic_id, best_score, accuracy, best_streak, games_played
+        FROM leaderboard_entries
+        WHERE player_id = ?
+        ORDER BY best_score DESC, accuracy DESC, updated_at ASC
+        """,
+        (pid,),
+    ).fetchall()
+    games_rows = conn.execute(
+        """
+        SELECT id, topic_id, score, correct_count, total_questions, accuracy, best_streak, played_at
+        FROM game_history
+        WHERE player_id = ?
+        ORDER BY played_at DESC, id DESC
+        LIMIT 100
+        """,
+        (pid,),
+    ).fetchall()
+    total_games = int(
+        conn.execute("SELECT COUNT(*) FROM game_history WHERE player_id = ?", (pid,)).fetchone()[0]
+    )
+    avg_acc_row = conn.execute(
+        "SELECT ROUND(AVG(accuracy)) FROM game_history WHERE player_id = ?", (pid,)
+    ).fetchone()[0]
+    best_streak_row = conn.execute(
+        "SELECT MAX(best_streak) FROM game_history WHERE player_id = ?", (pid,)
+    ).fetchone()[0]
+
+    return {
+        "found": True,
+        "player": {
+            "id": pid,
+            "name": str(player["name"]),
+            "tag": str(player["tag"]),
+            "avatar_id": str(player["avatar_id"] or DEFAULT_AVATAR_ID),
+            "created_at": str(player["created_at"]),
+        },
+        "summary": {
+            "total_games": total_games,
+            "topics_played": len(bests_rows),
+            "best_score": int(bests_rows[0]["best_score"]) if bests_rows else 0,
+            "best_topic_id": str(bests_rows[0]["topic_id"]) if bests_rows else None,
+            "avg_accuracy": int(avg_acc_row or 0),
+            "best_streak": int(best_streak_row or 0),
+        },
+        "topic_bests": [dict(r) for r in bests_rows],
+        "games": [dict(r) for r in games_rows],
+    }
+
+
+def update_player_avatar(conn: sqlite3.Connection, email: str, avatar_id: str) -> dict[str, Any] | None:
+    norm_email = email.strip().lower()
+    norm_avatar = avatar_id.strip().lower()
+    if norm_avatar not in VALID_AVATAR_IDS:
+        raise ValueError("Invalid avatar selection.")
+    now = utc_now_iso()
+    player = conn.execute(
+        "SELECT id, name, tag FROM players WHERE LOWER(email) = ?",
+        (norm_email,),
+    ).fetchone()
+    if not player:
+        return None
+    conn.execute(
+        "UPDATE players SET avatar_id = ?, updated_at = ? WHERE id = ?",
+        (norm_avatar, now, int(player["id"])),
+    )
+    return {
+        "ok": True,
+        "player": {
+            "id": int(player["id"]),
+            "name": str(player["name"]),
+            "tag": str(player["tag"]),
+            "avatar_id": norm_avatar,
+        },
     }

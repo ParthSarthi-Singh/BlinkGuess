@@ -32,6 +32,14 @@
       </button>
 
       <div class="topbar-actions">
+        <button type="button" class="icon-btn profile-nav-btn" id="profileBtn" title="Player Profile" aria-label="Open player profile">
+          <svg id="profileDefaultIcon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+            <circle cx="12" cy="7" r="4"></circle>
+          </svg>
+          <img id="profileTopbarAvatar" class="profile-topbar-avatar hidden" alt="" />
+        </button>
+
         <button type="button" class="icon-btn" id="themeToggleBtn" title="Switch Theme" aria-label="Switch to light theme" aria-pressed="false">
           <svg id="themeSunIcon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="5"></circle>
@@ -91,6 +99,65 @@
         <p id="hubErrorMsg">Could not load topics.</p>
         <button type="button" class="btn-secondary" id="retryTopicsBtn">Retry</button>
       </div>
+
+      <!-- Leaderboard Section (Top 100 — All Combined & Per Topic) -->
+      <section class="leaderboard-section" id="leaderboardSection" aria-labelledby="leaderboardHeading">
+        <div class="leaderboard-header">
+          <div>
+            <p class="hero-kicker leaderboard-kicker">TOP 100</p>
+            <div class="leaderboard-title-row">
+              <h2 class="leaderboard-title" id="leaderboardHeading">Leaderboard</h2>
+              <span class="lb-meta-pill" id="lbCountBadge">0 players</span>
+              <span class="lb-local-badge hidden" id="lbSourceBadge" title="Backend unreachable or static hosting; rankings are stored in this browser">Local</span>
+            </div>
+          </div>
+          <button type="button" class="icon-btn" id="lbRefreshBtn" title="Refresh Leaderboard" aria-label="Refresh leaderboard">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+            </svg>
+          </button>
+        </div>
+
+        <nav class="filter-pills lb-filter-pills" id="leaderboardFilters" aria-label="Filter leaderboard by category">
+          <button type="button" class="pill active" data-topic-id="all">🏆 All Combined</button>
+        </nav>
+
+        <div class="leaderboard-card">
+          <p class="lb-scope-note" id="lbScopeNote">
+            Top 100 highest individual game scores across all categories.
+          </p>
+
+          <div class="lb-table-wrap" id="lbTableWrap">
+            <table class="lb-table" id="lbTable">
+              <thead>
+                <tr>
+                  <th scope="col" class="col-rank">Rank</th>
+                  <th scope="col" class="col-player">Player</th>
+                  <th scope="col" class="col-best-topic" id="lbColBestTopic">Best In</th>
+                  <th scope="col" class="col-topics" id="lbColTopics">Topics</th>
+                  <th scope="col" class="col-acc">Acc</th>
+                  <th scope="col" class="col-streak">Streak</th>
+                  <th scope="col" class="col-score">Score</th>
+                </tr>
+              </thead>
+              <tbody id="lbTableBody"></tbody>
+            </table>
+          </div>
+
+          <div class="lb-state hidden" id="lbEmptyState">
+            <p class="lb-state-title" id="lbEmptyTitle">No scores yet</p>
+            <p class="lb-state-sub" id="lbEmptySub">Finish a round and save your name to claim #1.</p>
+          </div>
+
+          <div class="lb-state hidden" id="lbErrorState">
+            <p class="lb-state-title" id="lbErrorTitle">Could not load leaderboard</p>
+            <button type="button" class="btn-secondary lb-retry-btn" id="lbRetryBtn">Retry</button>
+          </div>
+
+          <div class="lb-your-rank hidden" id="lbYourRank"></div>
+        </div>
+      </section>
     </main>
 
     <!-- Screen 2: Flash Arena -->
@@ -207,6 +274,62 @@
           <p class="result-end-reason" id="resultEndReason"></p>
         </section>
 
+        <!-- Save Score to Leaderboard -->
+        <section class="lb-submit-card" id="lbSubmitCard" aria-labelledby="lbSubmitTitle">
+          <form id="lbSubmitForm" novalidate>
+            <div class="lb-submit-head">
+              <h3 class="lb-submit-title" id="lbSubmitTitle">Save to Leaderboard</h3>
+              <p class="lb-submit-sub">Email stays private — links your best scores &amp; separates duplicate names.</p>
+            </div>
+            <div class="lb-form-grid">
+              <div class="lb-field">
+                <label for="playerNameInput">Display Name</label>
+                <input
+                  type="text"
+                  id="playerNameInput"
+                  name="playerName"
+                  maxlength="30"
+                  autocomplete="name"
+                  placeholder="e.g. Aarav"
+                  required
+                />
+              </div>
+              <div class="lb-field">
+                <label for="playerEmailInput">Email <span class="lb-label-opt">(private)</span></label>
+                <input
+                  type="email"
+                  id="playerEmailInput"
+                  name="playerEmail"
+                  maxlength="120"
+                  autocomplete="email"
+                  placeholder="you@example.com"
+                  required
+                />
+              </div>
+            </div>
+            <div class="avatar-picker-block">
+              <span class="avatar-picker-label">Choose your avatar</span>
+              <div class="avatar-grid" id="lbAvatarPicker" role="group" aria-label="Choose player avatar"></div>
+            </div>
+            <p class="lb-form-error hidden" id="lbFormError" role="alert"></p>
+            <button type="submit" class="btn-save-score" id="lbSubmitBtn">
+              Save Score to Leaderboard
+            </button>
+          </form>
+
+          <div class="lb-saved-state hidden" id="lbSavedState" aria-live="polite">
+            <div class="lb-saved-top">
+              <span class="lb-saved-badge" id="lbSavedHeadline">Score Saved!</span>
+              <span class="lb-player-chip" id="lbSavedPlayerChip">Player #ABCD</span>
+            </div>
+            <p class="lb-saved-detail" id="lbSavedDetail"></p>
+            <div class="lb-saved-actions">
+              <button type="button" class="btn-secondary lb-saved-btn" id="viewLeaderboardBtn">View Leaderboard</button>
+              <button type="button" class="btn-ghost lb-saved-btn" id="editPlayerBtn">Change Player</button>
+            </div>
+          </div>
+        </section>
+
         <div class="result-actions">
           <button type="button" class="btn-primary" id="copyChallengeBtn">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -223,6 +346,95 @@
       </div>
     </main>
   </div>
+
+  <!-- Player Profile Modal -->
+  <dialog class="profile-dialog" id="profileDialog" aria-labelledby="profileDialogTitle">
+    <div class="profile-dialog-inner">
+      <div class="profile-dialog-head">
+        <h2 class="profile-dialog-title" id="profileDialogTitle">Player Profile</h2>
+        <button type="button" class="icon-btn profile-close-btn" id="closeProfileBtn" aria-label="Close profile">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Lookup view when no profile is loaded locally -->
+      <div id="profileLookupView" class="profile-lookup hidden">
+        <p class="profile-lookup-text">
+          Enter the email you used on the leaderboard to load your profile, games, and avatar.
+        </p>
+        <form id="profileLookupForm" class="profile-lookup-form" novalidate>
+          <input type="email" id="profileLookupEmail" placeholder="you@example.com" maxlength="120" required />
+          <button type="submit" class="btn-primary profile-lookup-btn" id="profileLookupBtn">Load Profile</button>
+        </form>
+        <p class="lb-form-error hidden" id="profileLookupError" role="alert"></p>
+      </div>
+
+      <!-- Loading state -->
+      <div id="profileLoadingView" class="profile-loading hidden">
+        <p>Loading your profile...</p>
+      </div>
+
+      <!-- Active profile content -->
+      <div id="profileContentView" class="profile-content hidden">
+        <div class="profile-hero">
+          <img id="profileHeroAvatar" class="profile-hero-avatar" alt="Player avatar" />
+          <div class="profile-hero-info">
+            <div class="profile-hero-name-row">
+              <span class="profile-hero-name" id="profileHeroName">Player</span>
+              <span class="lb-tag-chip" id="profileHeroTag">#XXXX</span>
+            </div>
+            <p class="profile-hero-sub" id="profileHeroSub">Best Score · 0 games played</p>
+          </div>
+          <button type="button" class="btn-ghost profile-switch-btn" id="profileSwitchBtn">Switch</button>
+        </div>
+
+        <div class="profile-stats-grid">
+          <div class="profile-stat">
+            <span class="profile-stat-val" id="profStatGames">0</span>
+            <span class="profile-stat-lbl">Games</span>
+          </div>
+          <div class="profile-stat">
+            <span class="profile-stat-val" id="profStatBest">0</span>
+            <span class="profile-stat-lbl">Best Score</span>
+          </div>
+          <div class="profile-stat">
+            <span class="profile-stat-val" id="profStatAcc">0%</span>
+            <span class="profile-stat-lbl">Avg Acc</span>
+          </div>
+          <div class="profile-stat">
+            <span class="profile-stat-val" id="profStatStreak">0</span>
+            <span class="profile-stat-lbl">Best Streak</span>
+          </div>
+        </div>
+
+        <div class="profile-section">
+          <div class="profile-section-head">
+            <h3>Avatar</h3>
+            <span class="profile-save-note" id="profileAvatarStatus">Tap to change</span>
+          </div>
+          <div class="avatar-grid" id="profileAvatarPicker" role="group" aria-label="Change player avatar"></div>
+        </div>
+
+        <div class="profile-section">
+          <div class="profile-section-head">
+            <h3>Category Bests</h3>
+          </div>
+          <div class="profile-bests-list" id="profileBestsList"></div>
+        </div>
+
+        <div class="profile-section">
+          <div class="profile-section-head">
+            <h3>All Games</h3>
+            <span class="profile-save-note" id="profileGamesCount">0 games</span>
+          </div>
+          <div class="profile-games-list" id="profileGamesList"></div>
+        </div>
+      </div>
+    </div>
+  </dialog>
 
   <!-- Toast -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>

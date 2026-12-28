@@ -74,14 +74,18 @@ BlinkGuess/
 
 ### Implemented & Verified
 - **Master Seed Data (`backend/data/seed_data.json`):**
-  - **10 Topics:**
-    - Entertainment (6): `cartoons`, `anime`, `hindi_tv`, `kdrama`, `bollywood`, `desi_memes`
-    - Sports (2): `cricket`, `football`
-    - Study Grind (2): `pcm`, `pcb`
-  - **200 Questions:** Exactly 20 per topic (`60` Easy / `70` Medium / `70` Hard total).
+  - **16 Topics:**
+    - Entertainment (8): `cartoons`, `anime`, `hindi_tv`, `kdrama`, `bollywood`, `desi_memes`, `hollywood`, `gaming`
+    - Sports (4): `cricket`, `football`, `f1_motorsport`, `olympics_sports`
+    - Study Grind (4): `pcm`, `pcb`, `tech_coding`, `india_gk`
+  - **320 Questions:** Exactly 20 per topic (`96` Easy / `112` Medium / `112` Hard total).
 - **Player App Core Mechanics:**
   - Category filter pills: `All`, `Entertainment`, `Sports`, `Study Grind`.
-  - Session generator picks **10 balanced questions** (`3` Easy, `4` Medium, `3` Hard), shuffled within each tier and ordered Easy → Medium → Hard; option order is shuffled dynamically with accurate `answer_index` remapping.
+  - Session generator picks **10 balanced questions** (targeting `3` Easy, `4` Medium, `3` Hard), prioritizes unseen questions via `?exclude=` / `localStorage` (`blink_guess_recent_qs_v1`) so consecutive plays have zero overlap, and **fully shuffles final question order** (no predictable Easy → Medium → Hard progression); option order is also shuffled dynamically.
+  - **Global Top 100 Leaderboard (Supabase + GitHub Pages):**
+    - Connected to Supabase project `BlinkGuess` (`ap-south-1`, `https://sllzvylbhulteaxburri.supabase.co`) via publishable key in `frontend/js/api.js`.
+    - Direct table access to `players` (private emails) and `leaderboard_entries` is blocked by RLS (`401`). Clients interact strictly through two Postgres RPC functions: `get_leaderboard(p_topic_id, p_limit)` and `submit_leaderboard_score(...)` (mirrors `backend/data/supabase_leaderboard.sql`).
+    - Falls back to Flask `/api/leaderboard` or browser `localStorage` if Supabase is unreachable.
   - **Reading Window:** `displayMs = clamp(2500, wordCount * 420, 6000)` with smooth progress bar and optional skip button (`Ready — Show Options →` or `Space`/`Enter`). At `0ms`, applies `filter: blur(14px); opacity: 0; pointer-events: none;`.
   - **Guess Window:** `5.0s` (Easy), `4.0s` (Medium), `3.5s` (Hard) with countdown ticks in the final 2 seconds.
   - **Scoring:** Correct = `round(100 × streakMultiplier) + floor(secondsLeft × 20)`. Streak multipliers: `1×` (0–1), `1.5×` (2–3), `2×` (4–6), `3×` (7+). Wrong/Timeout = `-1 Heart`, reset streak to `1×`, no negative points, `1.5s` answer + `fun_fact` reveal. Ends after 10 rounds or `0` hearts.
@@ -136,6 +140,8 @@ BlinkGuess/
 - `GET /api/health` — `{ status, topics, questions }`
 - `GET /api/topics?active_only=true&category=` — Topics list with active/total question counts
 - `GET /api/session/<topic_id>` — 10 balanced questions (`3/4/3`) with shuffled options
+- `GET /api/leaderboard?topic_id=all&limit=100` — Top 100 leaderboard (`all` combined sum of per-topic bests, or a specific topic slug); omits emails and flags `duplicate_name` with a short `#TAG`
+- `POST /api/leaderboard` — Submit `{ name, email, topic_id, score, correct_count, total_questions, best_streak }`; links player by normalized email, updates best score only when improved, returns `player { id, name, tag }` and updated topic/overall ranks
 
 ### Admin Endpoints (disabled unless `ENABLE_ADMIN=1`; require `X-Admin-Token` / `Authorization: Bearer` / `X-Admin-Pin`)
 - `POST /api/admin/auth` — Verify PIN, return signed HMAC token
@@ -153,7 +159,9 @@ BlinkGuess/
 
 - `topics`: `id` (PK slug), `name`, `category` (`Entertainment`/`Sports`/`Study Grind`), `accent` (`#RRGGBB`), `icon`, `title_low`, `title_mid`, `title_high`, `is_active`, `updated_at`.
 - `questions`: `id` (PK), `topic_id` (FK → `topics.id` `ON DELETE RESTRICT`), `difficulty` (`1|2|3`), `clue` (10–180 chars), `option_0`, `option_1`, `option_2` (non-empty & case-insensitive unique), `answer_index` (`0|1|2`), `fun_fact`, `source` (`seed|admin|ai`), `is_active`, `updated_at`.
-- Index: `idx_questions_topic_active(topic_id, is_active, difficulty)`.
+- `players`: `id` (PK autoincrement), `email` (unique `COLLATE NOCASE`, never exposed publicly), `name` (2–30 chars), `tag` (short 4-char alphanumeric disambiguator for duplicate names), `created_at`, `updated_at`.
+- `leaderboard_entries`: composite PK `(player_id, topic_id)` (FKs → `players.id`, `topics.id` `ON DELETE CASCADE`), `best_score`, `correct_count`, `total_questions`, `accuracy`, `best_streak`, `games_played`, `created_at`, `updated_at`.
+- Indexes: `idx_questions_topic_active(topic_id, is_active, difficulty)`, `idx_leaderboard_topic_score(topic_id, best_score DESC, accuracy DESC, updated_at ASC)`.
 
 ---
 

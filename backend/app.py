@@ -204,31 +204,45 @@ def create_app() -> Flask:
         if not q_rows:
             return jsonify({"error": "No active questions available for this topic."}), 400
 
+        exclude_raw = request.args.get("exclude", "").strip()
+        exclude_ids = {
+            qid.strip() for qid in exclude_raw.split(",") if qid.strip()
+        }
+
         # Group by difficulty tiers: target 3 Easy (1), 4 Medium (2), 3 Hard (3)
+        # Prefer unseen questions across ALL tiers before recycling recently played ones.
         by_diff: dict[int, list[sqlite3.Row]] = {1: [], 2: [], 3: []}
         for row in q_rows:
             by_diff[int(row["difficulty"])].append(row)
 
-        for tier in (1, 2, 3):
-            random.shuffle(by_diff[tier])
+        def pick_fresh_tier(rows: list[sqlite3.Row], count: int) -> list[sqlite3.Row]:
+            fresh = [r for r in rows if r["id"] not in exclude_ids]
+            random.shuffle(fresh)
+            return fresh[:count]
 
         target_counts = {1: 3, 2: 4, 3: 3}
         selected: list[sqlite3.Row] = []
         selected_ids: set[str] = set()
 
         for tier in (1, 2, 3):
-            picks = by_diff[tier][: target_counts[tier]]
+            picks = pick_fresh_tier(by_diff[tier], target_counts[tier])
             selected.extend(picks)
             selected_ids.update(r["id"] for r in picks)
 
-        # Backfill if any tier had fewer questions than target
+        # Backfill from any remaining unseen questions first, then recycle seen ones
         if len(selected) < 10:
-            leftovers = [r for r in q_rows if r["id"] not in selected_ids]
-            random.shuffle(leftovers)
-            selected.extend(leftovers[: 10 - len(selected)])
+            leftover_fresh = [
+                r for r in q_rows if r["id"] not in selected_ids and r["id"] not in exclude_ids
+            ]
+            leftover_seen = [
+                r for r in q_rows if r["id"] not in selected_ids and r["id"] in exclude_ids
+            ]
+            random.shuffle(leftover_fresh)
+            random.shuffle(leftover_seen)
+            selected.extend((leftover_fresh + leftover_seen)[: 10 - len(selected)])
 
-        # Keep natural progression: Easy -> Medium -> Hard (shuffled within each tier)
-        selected.sort(key=lambda r: int(r["difficulty"]))
+        # Shuffle final question order so every play feels unpredictable
+        random.shuffle(selected)
 
         session_questions: list[dict[str, Any]] = []
         for row in selected:
@@ -265,6 +279,72 @@ def create_app() -> Flask:
                 "questions": session_questions,
             }
         )
+
+    @flask_app.get("/api/leaderboard")
+    def get_leaderboard() -> Response:
+        topic_id = request.args.get("topic_id", "all").strip().lower()
+        try:
+            limit = int(request.args.get("limit", db.MAX_LEADERBOARD_LIMIT))
+        except ValueError:
+            limit = db.MAX_LEADERBOARD_LIMIT
+        limit = max(1, min(db.MAX_LEADERBOARD_LIMIT, limit))
+
+        with db.get_connection() as conn:
+            if topic_id and topic_id != "all":
+                exists = conn.execute(
+                    "SELECT id FROM topics WHERE id = ?", (topic_id,)
+                ).fetchone()
+                if not exists:
+                    return jsonify({"error": f"Topic '{topic_id}' not found."}), 404
+            data = db.fetch_leaderboard(conn, topic_id=topic_id, limit=limit)
+
+        return jsonify(data)
+
+    @flask_app.post("/api/leaderboard")
+    def submit_leaderboard_score() -> Response:
+        payload = request.get_json(silent=True)
+        with db.get_connection() as conn:
+            valid_topic_ids = {
+                r["id"] for r in conn.execute("SELECT id FROM topics").fetchall()
+            }
+            cleaned, errors = db.validate_leaderboard_payload(
+                payload, valid_topic_ids=valid_topic_ids
+            )
+            if errors or cleaned is None:
+                return jsonify({"error": errors[0], "details": errors}), 400
+
+            result = db.upsert_leaderboard_score(conn, cleaned)
+            conn.commit()
+
+        status_code = 201 if result["is_first_entry"] else 200
+        return jsonify(result), status_code
+
+    @flask_app.post("/api/profile")
+    def get_profile() -> Response:
+        payload = request.get_json(silent=True) or {}
+        email = str(payload.get("email", "") or "").strip().lower()
+        if not email or not db.EMAIL_RE.match(email):
+            return jsonify({"error": "Please enter a valid email address."}), 400
+        with db.get_connection() as conn:
+            data = db.fetch_player_profile(conn, email)
+        return jsonify(data)
+
+    @flask_app.post("/api/profile/avatar")
+    def save_profile_avatar() -> Response:
+        payload = request.get_json(silent=True) or {}
+        email = str(payload.get("email", "") or "").strip().lower()
+        avatar_id = str(payload.get("avatar_id", "") or "").strip().lower()
+        if not email or not db.EMAIL_RE.match(email):
+            return jsonify({"error": "Please enter a valid email address."}), 400
+        try:
+            with db.get_connection() as conn:
+                res = db.update_player_avatar(conn, email, avatar_id)
+                if res is None:
+                    return jsonify({"error": "Player profile not found."}), 404
+                conn.commit()
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify(res)
 
     # ------------------------------------------------------------------
     # Admin Auth & Stats
